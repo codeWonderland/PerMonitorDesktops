@@ -11,7 +11,7 @@ namespace PerMonitorDesktops;
 
 public static class Program
 {
-    public const string RepoUrl = "https://github.com/OWNER/PerMonitorDesktops";
+    public const string RepoUrl = "https://github.com/codeWonderland/PerMonitorDesktops";
 
     [STAThread]
     public static int Main(string[] args)
