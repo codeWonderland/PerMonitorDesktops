@@ -134,20 +134,6 @@ public sealed class AppHost
         menu.Items.Add("Show overview", null, (_, _) => _overview.Open());
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        var count = new Forms.ToolStripMenuItem("Desktops per monitor");
-        for (int i = 1; i <= 9; i++)
-        {
-            int n = i;
-            var item = new Forms.ToolStripMenuItem(n.ToString()) { Checked = _settings.DesktopsPerMonitor == n };
-            item.Click += (_, _) =>
-            {
-                Manager.SetDesktopCount(n);
-                foreach (Forms.ToolStripMenuItem it in count.DropDownItems) it.Checked = it.Text == n.ToString();
-            };
-            count.DropDownItems.Add(item);
-        }
-        menu.Items.Add(count);
-
         menu.Items.Add(Toggle("Wrap around at first/last desktop", () => _settings.WrapAround, v => { _settings.WrapAround = v; _settings.Save(); }));
         menu.Items.Add(Toggle("Show desktop indicator when switching", () => _settings.ShowSwitchIndicator, v => { _settings.ShowSwitchIndicator = v; _settings.Save(); }));
         menu.Items.Add(Toggle("Start with Windows", () => StartupRegistration.IsEnabled, StartupRegistration.Set));

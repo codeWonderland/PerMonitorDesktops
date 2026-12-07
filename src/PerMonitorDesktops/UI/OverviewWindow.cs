@@ -17,6 +17,7 @@ namespace PerMonitorDesktops.UI;
 public sealed class OverviewWindow : Window
 {
     public const string DragFormat = "PerMonitorDesktops.Window";
+    public const string DesktopDragFormat = "PerMonitorDesktops.Desktop";
 
     private static readonly Brush Backdrop = Frozen(new SolidColorBrush(Color.FromArgb(0xC8, 0x08, 0x09, 0x0D)));
     private static readonly Brush CardBg = Frozen(new SolidColorBrush(Color.FromArgb(0xF0, 0x1A, 0x1B, 0x21)));
@@ -61,7 +62,7 @@ public sealed class OverviewWindow : Window
 
         var hint = new TextBlock
         {
-            Text = "Click a desktop or window to go there  ·  Drag windows between desktops  ·  Esc to close",
+            Text = "Click a desktop or window to go there  ·  Drag windows between desktops  ·  Drag a desktop to reorder  ·  Esc to close",
             FontFamily = Font, FontSize = 12, Foreground = TextDim,
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0),
         };
@@ -113,7 +114,7 @@ public sealed class OverviewWindow : Window
         _images.Clear();
         _cardsHost.Children.Clear();
         int n = _view.Desktops.Count;
-        int rows = n <= 5 ? 1 : 2;
+        int rows = Math.Max(1, (int)Math.Ceiling(n / 5.0));
         _cardsHost.Rows = rows;
         _cardsHost.Columns = (int)Math.Ceiling(n / (double)rows);
         foreach (var d in _view.Desktops) _cardsHost.Children.Add(BuildCard(d));
@@ -164,8 +165,24 @@ public sealed class OverviewWindow : Window
             header.Children.Add(badge);
         }
 
+        bool isNewDesktop = d.Windows.Count == 0 && d.Index == _view.Desktops.Count - 1;
         UIElement body;
-        if (d.Windows.Count == 0)
+        if (isNewDesktop)
+        {
+            var hint = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            hint.Children.Add(new TextBlock
+            {
+                Text = "+", FontFamily = Font, FontSize = 44, FontWeight = FontWeights.Light, Foreground = TextDim,
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -10, 0, 0),
+            });
+            hint.Children.Add(new TextBlock
+            {
+                Text = "New desktop", FontFamily = Font, FontSize = 13, Foreground = TextDim,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+            body = hint;
+        }
+        else if (d.Windows.Count == 0)
         {
             body = new TextBlock
             {
@@ -194,17 +211,39 @@ public sealed class OverviewWindow : Window
             AllowDrop = true,
             Cursor = Cursors.Hand,
         };
+        // Drag the card itself (from anywhere that isn't a window tile) to reorder desktops.
+        Point? down = null;
+        bool dragged = false;
+        card.MouseLeftButtonDown += (_, e) => { down = e.GetPosition(this); dragged = false; };
+        card.MouseMove += (_, e) =>
+        {
+            if (down == null || e.LeftButton != MouseButtonState.Pressed || isNewDesktop) return;
+            var p = e.GetPosition(this);
+            if (Math.Abs(p.X - down.Value.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(p.Y - down.Value.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            dragged = true;
+            down = null;
+            card.Opacity = 0.5;
+            DragDrop.DoDragDrop(card, new DataObject(DesktopDragFormat, $"{_view.Monitor.Id}|{d.Index}"), DragDropEffects.Move);
+            card.Opacity = 1;
+            _controller.HighlightTarget(null);
+        };
         card.MouseLeftButtonUp += (_, e) =>
         {
             if (e.Handled) return;
             e.Handled = true;
-            _controller.SwitchTo(_view.Monitor.Id, d.Index);
+            bool wasClick = !dragged;
+            down = null;
+            dragged = false;
+            if (wasClick) _controller.SwitchTo(_view.Monitor.Id, d.Index);
         };
         card.DragOver += (_, e) =>
         {
-            e.Effects = e.Data.GetDataPresent(DragFormat) ? DragDropEffects.Move : DragDropEffects.None;
+            bool accept = e.Data.GetDataPresent(DragFormat) ||
+                          (DraggedDesktop(e.Data) is var (mon, from) && mon == _view.Monitor.Id && from != d.Index);
+            e.Effects = accept ? DragDropEffects.Move : DragDropEffects.None;
             e.Handled = true;
-            _controller.HighlightTarget(card);
+            _controller.HighlightTarget(accept ? card : null);
         };
         card.Drop += (_, e) =>
         {
@@ -212,6 +251,8 @@ public sealed class OverviewWindow : Window
             _controller.HighlightTarget(null);
             if (e.Data.GetData(DragFormat) is long hwnd)
                 _controller.MoveWindow(new IntPtr(hwnd), _view.Monitor.Id, d.Index);
+            else if (DraggedDesktop(e.Data) is var (mon, from) && mon == _view.Monitor.Id && from != d.Index)
+                _controller.MoveDesktop(mon, from, d.Index);
         };
         _cards.Add(card);
         return card;
@@ -293,6 +334,13 @@ public sealed class OverviewWindow : Window
             if (wasClick) _controller.ActivateWindow(h);
         };
         return tile;
+    }
+
+    private static (string Monitor, int Index)? DraggedDesktop(IDataObject data)
+    {
+        if (data.GetData(DesktopDragFormat) is not string s) return null;
+        int i = s.LastIndexOf('|');
+        return i > 0 && int.TryParse(s[(i + 1)..], out int idx) ? (s[..i], idx) : null;
     }
 
     private static Brush Frozen(SolidColorBrush b) { b.Freeze(); return b; }

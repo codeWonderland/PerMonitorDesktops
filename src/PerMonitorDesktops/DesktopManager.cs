@@ -39,7 +39,9 @@ public sealed class DesktopManager
 
     public Thumbnails Thumbs { get; } = new();
     public Settings Settings => _settings;
-    public int DesktopCount => _settings.DesktopsPerMonitor;
+    /// <summary>Desktops on a monitor: every desktop in use, the current one, plus exactly one empty one at the end.</summary>
+    public int DesktopCount(string monitorId) =>
+        _state.DesktopCounts.TryGetValue(monitorId, out int n) ? Math.Max(1, n) : 1;
     public bool IsFrozen => _frozen;
 
     /// <summary>Raised after a desktop switch: (monitor, new index, count).</summary>
@@ -64,6 +66,15 @@ public sealed class DesktopManager
         }
         Log.Write($"Started. Monitors: {string.Join(", ", _monitors.Select(m => $"#{m.Number} {m.Bounds}"))}. Re-adopted {adopted} hidden windows.");
 
+        // State from before dynamic desktops has no counts: derive them so nothing gets clamped/merged.
+        var knownMonitors = _entries.Values.Select(e => e.MonitorId).Concat(_state.CurrentDesktop.Keys).ToHashSet();
+        foreach (var id in knownMonitors.Where(id => !_state.DesktopCounts.ContainsKey(id)))
+        {
+            int maxUsed = _entries.Values.Where(e => e.MonitorId == id).Select(e => e.Desktop).DefaultIfEmpty(0).Max();
+            _state.DesktopCounts[id] = Math.Max(maxUsed, _state.CurrentDesktop.GetValueOrDefault(id)) + 1;
+        }
+        NormalizeAll();
+
         Reconcile();
         TakeSnapshot();
         Save();
@@ -74,7 +85,7 @@ public sealed class DesktopManager
     public List<MonitorInfo> CurrentMonitors() => _monitors = Monitors.GetAll();
 
     public int CurrentDesktop(string monitorId) =>
-        _state.CurrentDesktop.TryGetValue(monitorId, out int d) ? Math.Clamp(d, 0, DesktopCount - 1) : 0;
+        _state.CurrentDesktop.TryGetValue(monitorId, out int d) ? Math.Clamp(d, 0, DesktopCount(monitorId) - 1) : 0;
 
     private void SetCurrentDesktop(string monitorId, int d) { _state.CurrentDesktop[monitorId] = d; _dirty = true; }
 
@@ -101,7 +112,7 @@ public sealed class DesktopManager
         {
             int cur = CurrentDesktop(mon.Id);
             var desktops = new List<DesktopView>();
-            for (int d = 0; d < DesktopCount; d++)
+            for (int d = 0; d < DesktopCount(mon.Id); d++)
             {
                 var wins = _entries.Values
                     .Where(e => e.MonitorId == mon.Id && e.Desktop == d && IsRootWindow(e.Handle))
@@ -182,6 +193,64 @@ public sealed class DesktopManager
                 _dirty = true;
             }
         }
+        NormalizeAll();
+    }
+
+    // ---------------------------------------------------------------- dynamic desktops
+
+    private void NormalizeAll()
+    {
+        foreach (var mon in _monitors) Normalize(mon.Id);
+    }
+
+    /// <summary>
+    /// Drop empty desktops (except the one you're on) and make sure there's exactly one empty
+    /// desktop at the end. Renumbers desktops to stay contiguous.
+    /// </summary>
+    private void Normalize(string monitorId)
+    {
+        int cur = _state.CurrentDesktop.GetValueOrDefault(monitorId);
+        var used = _entries.Values.Where(e => e.MonitorId == monitorId).Select(e => e.Desktop).ToHashSet();
+        int maxIndex = Math.Max(cur, used.Count == 0 ? 0 : used.Max());
+        var keep = Enumerable.Range(0, maxIndex + 1).Where(i => used.Contains(i) || i == cur).ToList();
+        bool endsEmpty = !used.Contains(keep[^1]);
+        int count = keep.Count + (endsEmpty ? 0 : 1);
+
+        var map = new Dictionary<int, int>();
+        for (int k = 0; k < keep.Count; k++) map[keep[k]] = k;
+        bool renumber = map.Any(kv => kv.Key != kv.Value);
+        if (renumber) ApplyMapping(monitorId, map);
+        if (renumber || DesktopCount(monitorId) != count || !_state.DesktopCounts.ContainsKey(monitorId))
+        {
+            _state.DesktopCounts[monitorId] = count;
+            _dirty = true;
+        }
+    }
+
+    private void ApplyMapping(string monitorId, Dictionary<int, int> map)
+    {
+        foreach (var e in _entries.Values.Where(e => e.MonitorId == monitorId))
+            if (map.TryGetValue(e.Desktop, out int d)) e.Desktop = d;
+        if (_state.CurrentDesktop.TryGetValue(monitorId, out int cur) && map.TryGetValue(cur, out int nc))
+            _state.CurrentDesktop[monitorId] = nc;
+        _dirty = true;
+    }
+
+    /// <summary>Overview drag: move desktop <paramref name="from"/> to position <paramref name="to"/> on the same monitor.</summary>
+    public void MoveDesktop(string monitorId, int from, int to)
+    {
+        PrepareForAction();
+        int count = DesktopCount(monitorId);
+        if (from < 0 || from >= count || to < 0 || to >= count || from == to) return;
+        var order = Enumerable.Range(0, count).ToList();
+        order.RemoveAt(from);
+        order.Insert(to, from);
+        var map = new Dictionary<int, int>();
+        for (int k = 0; k < order.Count; k++) map[order[k]] = k;
+        ApplyMapping(monitorId, map);
+        Normalize(monitorId);
+        Save();
+        Log.Write($"Moved desktop {from + 1} to position {to + 1}.");
     }
 
     private bool InMissingGrace(string monitorId) =>
@@ -355,7 +424,11 @@ public sealed class DesktopManager
         var primary = mons.FirstOrDefault(m => m.IsPrimary) ?? mons.FirstOrDefault();
         if (primary == null) return;
         int count = 0;
-        foreach (var e in _entries.Values.Where(e => e.MonitorId == id).ToList())
+        // Each of the missing monitor's hidden desktops becomes a new desktop on the primary monitor.
+        Normalize(primary.Id);
+        int next = DesktopCount(primary.Id) - 1; // the trailing empty desktop
+        var newIndex = new Dictionary<int, int>();
+        foreach (var e in _entries.Values.Where(e => e.MonitorId == id).OrderBy(e => e.Desktop).ToList())
         {
             count++;
             if (!e.HiddenByUs)
@@ -365,11 +438,14 @@ public sealed class DesktopManager
                 e.Desktop = CurrentDesktop(mon.Id);
                 continue;
             }
+            if (!newIndex.TryGetValue(e.Desktop, out int d)) newIndex[e.Desktop] = d = next++;
             e.MonitorId = primary.Id;
-            e.Desktop = Math.Min(e.Desktop, DesktopCount - 1);
+            e.Desktop = d;
             if (e.Pos != null) e.Pos = Remap(e.Pos, primary);
-            if (e.Desktop == CurrentDesktop(primary.Id)) ShowEntry(e, primary);
+            if (d == CurrentDesktop(primary.Id)) ShowEntry(e, primary);
         }
+        _state.DesktopCounts.Remove(id);
+        Normalize(primary.Id);
         foreach (var h in _lastGood.Where(kv => kv.Value.MonitorId == id).Select(kv => kv.Key).ToList()) _lastGood.Remove(h);
         _missingSince.Remove(id);
         _state.CurrentDesktop.Remove(id);
@@ -384,10 +460,11 @@ public sealed class DesktopManager
         var mon = TargetMonitor();
         if (mon == null) return;
         int cur = CurrentDesktop(mon.Id);
+        int n = DesktopCount(mon.Id);
         int target = cur + delta;
-        if (_settings.WrapAround) target = ((target % DesktopCount) + DesktopCount) % DesktopCount;
-        else target = Math.Clamp(target, 0, DesktopCount - 1);
-        if (target == cur) { Switched?.Invoke(mon, cur, DesktopCount); return; }
+        if (_settings.WrapAround) target = ((target % n) + n) % n;
+        else target = Math.Clamp(target, 0, n - 1);
+        if (target == cur) { Switched?.Invoke(mon, cur, n); return; }
         Switch(mon.Id, target);
     }
 
@@ -397,7 +474,7 @@ public sealed class DesktopManager
         var mons = CurrentMonitors();
         var mon = mons.FirstOrDefault(m => m.Id == monitorId);
         if (mon == null) return;
-        target = Math.Clamp(target, 0, DesktopCount - 1);
+        target = Math.Clamp(target, 0, DesktopCount(mon.Id) - 1);
         int cur = CurrentDesktop(mon.Id);
         if (target == cur) return;
 
@@ -445,8 +522,10 @@ public sealed class DesktopManager
         }
 
         Log.Write($"Monitor #{mon.Number}: desktop {cur + 1} -> {target + 1} (hid {toHide.Count}, showed {toShow.Count}).");
+        // Leaving an empty desktop removes it, which may renumber the one we landed on.
+        Normalize(mon.Id);
         Save();
-        Switched?.Invoke(mon, target, DesktopCount);
+        Switched?.Invoke(mon, CurrentDesktop(mon.Id), DesktopCount(mon.Id));
     }
 
     private void ShowEntry(WindowEntry e, MonitorInfo mon)
@@ -475,7 +554,7 @@ public sealed class DesktopManager
         var mons = CurrentMonitors();
         var target = mons.FirstOrDefault(m => m.Id == monitorId);
         if (target == null || !_entries.ContainsKey(root)) return;
-        desktop = Math.Clamp(desktop, 0, DesktopCount - 1);
+        desktop = Math.Clamp(desktop, 0, DesktopCount(target.Id) - 1);
         bool targetVisible = CurrentDesktop(target.Id) == desktop;
         var now = DateTime.UtcNow;
 
@@ -515,6 +594,7 @@ public sealed class DesktopManager
         }
         if (targetVisible && Native.IsWindow(root)) WindowOps.Activate(root);
         Log.Write($"Moved window {root} to monitor #{target.Number} desktop {desktop + 1}.");
+        NormalizeAll();
         Save();
     }
 
@@ -527,9 +607,10 @@ public sealed class DesktopManager
         var root = Native.GetAncestor(fg, Native.GA_ROOTOWNER);
         if (root == IntPtr.Zero) root = fg;
         if (!_entries.TryGetValue(root, out var e)) return;
+        int n = DesktopCount(e.MonitorId);
         int target = e.Desktop + delta;
-        if (_settings.WrapAround) target = ((target % DesktopCount) + DesktopCount) % DesktopCount;
-        else target = Math.Clamp(target, 0, DesktopCount - 1);
+        if (_settings.WrapAround) target = ((target % n) + n) % n;
+        else target = Math.Clamp(target, 0, n - 1);
         if (target == e.Desktop) return;
         string mon = e.MonitorId;
         MoveWindow(root, mon, target);
@@ -543,29 +624,6 @@ public sealed class DesktopManager
         if (_entries.TryGetValue(h, out var e) && e.HiddenByUs) Switch(e.MonitorId, e.Desktop);
         if (Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_RESTORE);
         WindowOps.Activate(h);
-    }
-
-    public void SetDesktopCount(int n)
-    {
-        n = Math.Clamp(n, 1, 9);
-        if (n == DesktopCount) return;
-        PrepareForAction();
-        foreach (var mon in CurrentMonitors())
-            if (CurrentDesktop(mon.Id) >= n) Switch(mon.Id, n - 1);
-        _settings.DesktopsPerMonitor = n;
-        _settings.Save();
-        var mons = CurrentMonitors().ToDictionary(m => m.Id);
-        foreach (var e in _entries.Values.Where(e => e.Desktop >= n))
-        {
-            e.Desktop = n - 1;
-            if (e.HiddenByUs && mons.TryGetValue(e.MonitorId, out var mon) && CurrentDesktop(mon.Id) == n - 1)
-                ShowEntry(e, mon);
-        }
-        foreach (var k in _state.CurrentDesktop.Keys.ToList())
-            _state.CurrentDesktop[k] = Math.Min(_state.CurrentDesktop[k], n - 1);
-        _dirty = true;
-        Save();
-        Log.Write($"Desktops per monitor set to {n}.");
     }
 
     /// <summary>Emergency / exit: make every window we hid visible again.</summary>
@@ -586,6 +644,7 @@ public sealed class DesktopManager
         }
         foreach (var k in _state.CurrentDesktop.Keys.ToList()) _state.CurrentDesktop[k] = 0;
         foreach (var e in _entries.Values) e.Desktop = 0;
+        NormalizeAll();
         _dirty = true;
         Save();
         Log.Write($"Showed all windows ({n} were hidden).");

@@ -33,7 +33,6 @@ public static class Paths
 
 public sealed class Settings
 {
-    public int DesktopsPerMonitor { get; set; } = 4;
     public bool WrapAround { get; set; } = false;
     public bool ShowSwitchIndicator { get; set; } = true;
     /// <summary>"cursor" = the monitor under the mouse; "focus" = the monitor of the focused window.</summary>
@@ -56,7 +55,6 @@ public sealed class Settings
             if (File.Exists(Paths.Settings))
             {
                 var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(Paths.Settings), Paths.Json) ?? new Settings();
-                s.DesktopsPerMonitor = Math.Clamp(s.DesktopsPerMonitor, 1, 9);
                 var defaults = new Settings().Hotkeys;
                 foreach (var kv in defaults) s.Hotkeys.TryAdd(kv.Key, kv.Value);
                 return s;
@@ -97,6 +95,8 @@ public sealed class WindowEntry
 public sealed class PersistedState
 {
     public Dictionary<string, int> CurrentDesktop { get; set; } = new();
+    /// <summary>Number of desktops per monitor (derived from usage; see DesktopManager.Normalize).</summary>
+    public Dictionary<string, int> DesktopCounts { get; set; } = new();
     public List<WindowEntry> Windows { get; set; } = new();
 
     public static PersistedState Load()

@@ -97,6 +97,12 @@ public sealed class OverviewController
         foreach (var w in _windows) { w.Topmost = false; w.Topmost = true; }
     }
 
+    public void MoveDesktop(string monitorId, int from, int to)
+    {
+        Safe(() => _mgr.MoveDesktop(monitorId, from, to));
+        Refresh();
+    }
+
     public void ActivateWindow(IntPtr h)
     {
         Close();
