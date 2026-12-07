@@ -190,7 +190,16 @@ public static class WindowOps
         p.rcNormalPosition = normal;
         if (pos.State == SavedPos.Maximized)
         {
+            // An already-maximized window ignores a new restore rect on another monitor and stays
+            // where it is, so un-maximize onto the target monitor first, then maximize there.
             p.flags = 0;
+            if (Native.IsZoomed(hwnd) && !onRightMonitor)
+            {
+                p.showCmd = Native.SW_SHOWNOACTIVATE;
+                Native.SetWindowPlacement(hwnd, ref p);
+                Native.ShowWindow(hwnd, Native.SW_SHOWMAXIMIZED);
+                return;
+            }
             p.showCmd = Native.SW_SHOWMAXIMIZED;
         }
         else
