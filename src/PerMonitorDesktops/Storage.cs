@@ -37,6 +37,8 @@ public sealed class Settings
     public bool ShowSwitchIndicator { get; set; } = true;
     /// <summary>"cursor" = the monitor under the mouse; "focus" = the monitor of the focused window.</summary>
     public string TargetMonitor { get; set; } = "cursor";
+    /// <summary>When an app brings back a window on another desktop (e.g. a notification was clicked), switch to that desktop.</summary>
+    public bool FollowActivatedWindows { get; set; } = true;
     public Dictionary<string, string> Hotkeys { get; set; } = new()
     {
         ["PreviousDesktop"] = "Alt+Left",

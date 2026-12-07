@@ -51,6 +51,7 @@ public sealed class AppHost
     private readonly Settings _settings;
     private readonly MessageWindow _messages;
     private readonly HotkeyManager _hotkeys;
+    private readonly WindowEventHook _windowEvents;
     private readonly OverviewController _overview;
     private readonly SwitchIndicator _indicator = new();
     private readonly Forms.NotifyIcon _tray;
@@ -73,6 +74,19 @@ public sealed class AppHost
         _messages.DisplayChanged += () => { _overview.Close(); Manager.OnDisplayChange(); };
         _messages.PoweringDown += why => { _overview.Close(); Manager.OnSuspendOrDisplayOff(why); };
         _messages.PoweredUp += why => Manager.OnResumeOrDisplayOn(why);
+
+        // An app re-showing one of our hidden windows (e.g. notification clicked): go to its desktop.
+        // Claimed synchronously, acted on right after, so we never act inside a nested message loop.
+        _windowEvents = new WindowEventHook();
+        _windowEvents.WindowShownOrActivated += h =>
+        {
+            if (!Manager.TryClaimSelfShownWindow(h)) return;
+            Dispatcher.CurrentDispatcher.BeginInvoke(() =>
+            {
+                try { _overview.Close(); Manager.FollowWindow(h); }
+                catch (Exception ex) { Log.Write($"Following window {h} failed: {ex}"); }
+            });
+        };
 
         _hotkeys = new HotkeyManager(_messages.Handle);
         foreach (var (action, spec) in _settings.Hotkeys) _hotkeys.Register(action, spec);
@@ -135,6 +149,7 @@ public sealed class AppHost
         menu.Items.Add(new Forms.ToolStripSeparator());
 
         menu.Items.Add(Toggle("Wrap around at first/last desktop", () => _settings.WrapAround, v => { _settings.WrapAround = v; _settings.Save(); }));
+        menu.Items.Add(Toggle("Switch to a window's desktop when its app opens it (e.g. notifications)", () => _settings.FollowActivatedWindows, v => { _settings.FollowActivatedWindows = v; _settings.Save(); }));
         menu.Items.Add(Toggle("Show desktop indicator when switching", () => _settings.ShowSwitchIndicator, v => { _settings.ShowSwitchIndicator = v; _settings.Save(); }));
         menu.Items.Add(Toggle("Start with Windows", () => StartupRegistration.IsEnabled, StartupRegistration.Set));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -179,6 +194,7 @@ public sealed class AppHost
         _overview.Close();
         try { Manager.ShowAll(); } catch (Exception ex) { Log.Write($"ShowAll on exit failed: {ex}"); }
         _hotkeys.Dispose();
+        _windowEvents.Dispose();
         _messages.Dispose();
         _tray.Visible = false;
         _tray.Dispose();

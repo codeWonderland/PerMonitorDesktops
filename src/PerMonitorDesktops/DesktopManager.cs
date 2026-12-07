@@ -626,6 +626,34 @@ public sealed class DesktopManager
         WindowOps.Activate(h);
     }
 
+    /// <summary>
+    /// Called straight from the window-event hook when a window is shown or activated. If it's one
+    /// we hid, its own app brought it back (e.g. a notification was clicked). Returns true if we
+    /// should follow it to its desktop; marks it pending so Reconcile doesn't pull it onto the
+    /// current desktop in the meantime.
+    /// </summary>
+    public bool TryClaimSelfShownWindow(IntPtr h)
+    {
+        if (!_settings.FollowActivatedWindows || _frozen) return false;
+        if (!_entries.TryGetValue(h, out var e) || !e.HiddenByUs) return false;
+        if (e.PendingUntil > DateTime.UtcNow) return false; // our own show/hide in flight
+        if (!_monitors.Any(m => m.Id == e.MonitorId)) return false;
+        e.PendingUntil = DateTime.UtcNow + PendingWindow;
+        return true;
+    }
+
+    /// <summary>Switch the window's monitor to the window's desktop and focus it.</summary>
+    public void FollowWindow(IntPtr h)
+    {
+        if (!_entries.TryGetValue(h, out var e) || !e.HiddenByUs || !Native.IsWindow(h)) return;
+        Log.Write($"Window {h} was brought back by its app; switching to its desktop.");
+        Switch(e.MonitorId, e.Desktop);
+        if (e.HiddenByUs && CurrentMonitors().FirstOrDefault(m => m.Id == e.MonitorId) is { } mon)
+            ShowEntry(e, mon); // its desktop was already current
+        if (Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_RESTORE);
+        WindowOps.Activate(h);
+    }
+
     /// <summary>Emergency / exit: make every window we hid visible again.</summary>
     public void ShowAll()
     {

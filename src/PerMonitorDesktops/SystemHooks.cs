@@ -77,6 +77,54 @@ public sealed class MessageWindow : IDisposable
     }
 }
 
+/// <summary>
+/// Out-of-context WinEvent hook for windows being shown or activated by other apps. Callbacks
+/// arrive on the thread that installed the hook (the UI thread) via its message loop.
+/// </summary>
+public sealed class WindowEventHook : IDisposable
+{
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint EVENT_OBJECT_SHOW = 0x8002;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    private const int OBJID_WINDOW = 0;
+
+    private delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr hmod, WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hook);
+
+    private readonly WinEventProc _proc; // keep alive: native code holds a pointer to it
+    private readonly IntPtr _foregroundHook, _showHook;
+
+    /// <summary>A top-level window was shown or became the foreground window.</summary>
+    public event Action<IntPtr>? WindowShownOrActivated;
+
+    public WindowEventHook()
+    {
+        _proc = OnEvent;
+        const uint flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _proc, 0, 0, flags);
+        _showHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, IntPtr.Zero, _proc, 0, 0, flags);
+        if (_foregroundHook == IntPtr.Zero || _showHook == IntPtr.Zero) Log.Write("Failed to install window event hooks.");
+    }
+
+    private void OnEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (hwnd == IntPtr.Zero || idObject != OBJID_WINDOW || idChild != 0) return;
+        try { WindowShownOrActivated?.Invoke(hwnd); }
+        catch (Exception ex) { Log.Write($"Window event handler failed: {ex}"); }
+    }
+
+    public void Dispose()
+    {
+        if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
+        if (_showHook != IntPtr.Zero) UnhookWinEvent(_showHook);
+    }
+}
+
 public sealed class HotkeyManager : IDisposable
 {
     private readonly IntPtr _hwnd;

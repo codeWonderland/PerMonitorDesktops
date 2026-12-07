@@ -8,6 +8,7 @@ Independent virtual desktops **per monitor** for Windows 10/11. Switch the deskt
 - **Per-monitor desktops.** `Alt+Left` / `Alt+Right` switch desktops on the monitor under your mouse. Every other monitor stays put.
 - **Desktops grow as you need them.** Each monitor always has exactly one empty desktop at the end. Open an app on it (or drag a window onto it) and a new empty one appears to its right; desktops that become empty disappear.
 - **Clean overview.** `Alt+Q` opens one overlay per monitor showing *only that monitor's* desktops. Each window appears exactly once. Click a window or desktop to go there, drag a window onto any desktop card (including on another monitor) to move it, or drag a desktop card to reorder that monitor's desktops.
+- **Notifications take you there.** When an app brings back a window that's on another desktop (e.g. you click its notification), that monitor switches to the window's desktop instead of the window jumping to you. Toggle in the tray menu.
 - **Move the focused window.** `Alt+Shift+Left` / `Alt+Shift+Right` send the focused window to the neighbouring desktop and follow it.
 - **Survives sleep and monitor dropouts.** Monitors are identified by hardware ID, not by position. When displays disconnect or reconnect (sleep, screen power-off, DisplayPort monitors dropping out, docking), the app freezes, waits for the displays to settle, then puts every window back on the monitor and desktop it came from.
 - **Crash-safe.** State is saved to disk continuously. If the app is killed, restarting it re-adopts any hidden windows. *Exit* and *Show all windows* from the tray always bring everything back.
@@ -25,7 +26,7 @@ To uninstall: tray icon → *Exit*, untick *Start with Windows* first (or delete
 
 ## Settings
 
-Tray menu: wrap-around, switch indicator, start with Windows.
+Tray menu: wrap-around, follow windows opened by notifications, switch indicator, start with Windows.
 
 Everything else lives in `%LOCALAPPDATA%\PerMonitorDesktops\settings.json` (restart the app after editing):
 
@@ -34,6 +35,7 @@ Everything else lives in `%LOCALAPPDATA%\PerMonitorDesktops\settings.json` (rest
   "WrapAround": false,
   "ShowSwitchIndicator": true,
   "TargetMonitor": "cursor",
+  "FollowActivatedWindows": true,
   "Hotkeys": {
     "PreviousDesktop": "Alt+Left",
     "NextDesktop": "Alt+Right",
