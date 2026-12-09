@@ -186,7 +186,11 @@ public sealed class DesktopManager
             var h = e.Handle;
             bool dead = !Native.IsWindow(h) || Native.GetPid(h) != e.Pid;
             bool goneByItself = !dead && !e.HiddenByUs && !visibleSet.Contains(h) && e.PendingUntil <= now;
-            if (dead || goneByItself)
+            // A window we hid whose class is now excluded (e.g. a credential prompt tracked by an
+            // older version): show it again and stop managing it, rather than leaving it hidden.
+            bool nowExcluded = !dead && WindowOps.IsExcludedClass(e.Class);
+            if (nowExcluded && e.HiddenByUs) Native.ShowWindowAsync(h, Native.SW_SHOWNA);
+            if (dead || goneByItself || nowExcluded)
             {
                 _entries.Remove(h);
                 _lastGood.Remove(h);

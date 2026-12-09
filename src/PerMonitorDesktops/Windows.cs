@@ -30,9 +30,18 @@ public static class WindowOps
         "MultitaskingViewFrame", "Windows.Internal.Shell.TabProxyWindow", "#32768", "tooltips_class32",
         "SysShadow", "Shell_LightDismissOverlay", "EdgeUiInputTopWndClass", "Internet Explorer_Hidden",
         "IME", "MSCTFIME UI", "PseudoConsoleWindow",
+        CredentialPromptClass,
     };
 
+    /// <summary>Windows Hello / passkey / "Windows Security" prompts (CredentialUIBroker.exe).</summary>
+    public const string CredentialPromptClass = "Credential Dialog Xaml Host";
+
     private static readonly int OwnPid = Environment.ProcessId;
+
+    public static bool IsExcludedClass(string cls) => ExcludedClasses.Contains(cls);
+
+    public static bool IsCredentialPrompt(IntPtr hwnd) =>
+        Native.GetAncestor(hwnd, 2 /* GA_ROOT */) == hwnd && Native.GetClassName(hwnd) == CredentialPromptClass;
 
     /// <summary>
     /// Should this top-level window be managed (hidden/shown with desktops)? Only called for
@@ -211,6 +220,31 @@ public static class WindowOps
     }
 
     public static void Hide(IntPtr hwnd) => Native.ShowWindowAsync(hwnd, Native.SW_HIDE);
+
+    /// <summary>
+    /// Raise and focus a window when no key was pressed (so Windows' foreground lock applies).
+    /// An injected key press grants us foreground rights; if that's not enough, briefly attach to
+    /// the foreground thread's input state.
+    /// </summary>
+    public static bool BringToFront(IntPtr hwnd)
+    {
+        if (!Native.IsWindow(hwnd)) return false;
+        Native.SetWindowPos(hwnd, IntPtr.Zero /* HWND_TOP */, 0, 0, 0, 0,
+            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_SHOWWINDOW);
+        Native.SendMenuMaskKey();
+        if (Native.SetForegroundWindow(hwnd) && Native.GetForegroundWindow() == hwnd) return true;
+
+        uint fgThread = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out _);
+        uint me = Native.GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != me && Native.AttachThreadInput(me, fgThread, true);
+        try
+        {
+            Native.BringWindowToTop(hwnd);
+            Native.SetForegroundWindow(hwnd);
+        }
+        finally { if (attached) Native.AttachThreadInput(me, fgThread, false); }
+        return Native.GetForegroundWindow() == hwnd;
+    }
 
     public static void Activate(IntPtr hwnd)
     {

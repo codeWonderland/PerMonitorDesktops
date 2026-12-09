@@ -80,6 +80,16 @@ public sealed class AppHost
         _windowEvents = new WindowEventHook();
         _windowEvents.WindowShownOrActivated += h =>
         {
+            // Windows Hello / passkey prompts often open behind other windows without focus.
+            if (WindowOps.IsCredentialPrompt(h) && Native.GetForegroundWindow() != h)
+            {
+                Dispatcher.CurrentDispatcher.BeginInvoke(() =>
+                {
+                    try { WindowOps.BringToFront(h); Log.Write($"Credential prompt {h} shown; brought it to the front."); }
+                    catch (Exception ex) { Log.Write($"Raising credential prompt {h} failed: {ex}"); }
+                });
+                return;
+            }
             if (!Manager.TryClaimSelfShownWindow(h)) return;
             Dispatcher.CurrentDispatcher.BeginInvoke(() =>
             {
