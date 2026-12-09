@@ -56,7 +56,7 @@ Windows' built-in virtual desktops are global across all monitors, so this app d
 
 - Windows that are visible always belong to the current desktop of the monitor they're on.
 - Switching away from a desktop records each window's exact position, state (normal / maximized / minimized, snapped size) and stacking order, then hides it. Switching back restores all of that.
-- A snapshot of window positions is kept while the monitor layout is stable. When the layout changes, reassignment stops until the displays have settled for a few seconds, then windows are moved back from the snapshot. A monitor that stays missing for 90 seconds (e.g. you undocked) has its windows moved to the primary monitor.
+- A snapshot of window positions is kept while the monitor layout is stable. When the layout changes, reassignment stops until the displays have settled for a few seconds, then windows are moved back from the snapshot. A monitor that stays missing for 90 seconds (e.g. you undocked) has its windows moved to the primary monitor, and they all go back to their own monitor and desktop when it's plugged in again. If no physical monitor is attached at all (lid closed, asleep), the virtual display Windows substitutes is ignored.
 
 Logs: `%LOCALAPPDATA%\PerMonitorDesktops\log.txt`.
 

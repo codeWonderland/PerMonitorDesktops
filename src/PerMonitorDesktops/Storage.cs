@@ -88,6 +88,13 @@ public sealed class WindowEntry
     public SavedPos? Pos { get; set; }
     /// <summary>Stacking position at hide time (lower = closer to top).</summary>
     public int ZOrder { get; set; }
+    /// <summary>
+    /// Set when this window was moved off a monitor that disconnected: where it lived before, so it
+    /// goes back there when that monitor returns. Cleared if the user moves the window themselves.
+    /// </summary>
+    public string? HomeMonitorId { get; set; }
+    public int HomeDesktop { get; set; }
+    public SavedPos? HomePos { get; set; }
 
     [JsonIgnore] public IntPtr Handle => new(Hwnd);
     /// <summary>Async show/hide was just issued; visibility may lag for a moment.</summary>
@@ -99,6 +106,8 @@ public sealed class PersistedState
     public Dictionary<string, int> CurrentDesktop { get; set; } = new();
     /// <summary>Number of desktops per monitor (derived from usage; see DesktopManager.Normalize).</summary>
     public Dictionary<string, int> DesktopCounts { get; set; } = new();
+    /// <summary>Current desktop of monitors that are disconnected, restored when they return.</summary>
+    public Dictionary<string, int> ParkedCurrentDesktop { get; set; } = new();
     public List<WindowEntry> Windows { get; set; } = new();
 
     public static PersistedState Load()

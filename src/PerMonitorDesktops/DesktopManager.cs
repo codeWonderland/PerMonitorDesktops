@@ -31,6 +31,7 @@ public sealed class DesktopManager
     private string _stableSignature = "";
 
     private bool _frozen;
+    private bool _waitingForPhysicalDisplay;
     private DateTime _frozenAt;
     private DateTime? _settleUntil;
     private DateTime? _secondPassAt;
@@ -346,8 +347,22 @@ public sealed class DesktopManager
         _secondPassAt = null;
     }
 
+    private static bool HasPhysicalDisplay(List<MonitorInfo> monitors) => monitors.Any(m => m.IsPhysical);
+
     private void EndSettle(string reason)
     {
+        if (!HasPhysicalDisplay(CurrentMonitors()))
+        {
+            // Only a virtual display is attached: same as the screens being off. Wait for a real one.
+            if (!_waitingForPhysicalDisplay) Log.Write($"No physical display attached ({string.Join(", ", _monitors.Select(m => m.Bounds))}); staying frozen.");
+            _waitingForPhysicalDisplay = true;
+            _settleUntil = null;
+            return;
+        }
+        _waitingForPhysicalDisplay = false;
+        // Restart the missing-monitor grace period: a monitor that is slow to come back after
+        // sleep shouldn't be treated as having been gone the whole time.
+        _missingSince.Clear();
         _frozen = false;
         _settleUntil = null;
         RestoreFromSnapshot(reason);
@@ -364,7 +379,11 @@ public sealed class DesktopManager
         var now = DateTime.UtcNow;
         if (_frozen)
         {
-            if (_settleUntil == null)
+            if (_waitingForPhysicalDisplay)
+            {
+                if (HasPhysicalDisplay(CurrentMonitors())) { _waitingForPhysicalDisplay = false; _settleUntil = now + SettleDelay; }
+            }
+            else if (_settleUntil == null)
             {
                 // Fallback in case the "display on" notification never arrives: user input means the screens are on.
                 var lastInput = now - TimeSpan.FromMilliseconds(Native.MillisecondsSinceLastInput());
@@ -402,6 +421,10 @@ public sealed class DesktopManager
 
     private void CheckMissingMonitors()
     {
+        foreach (var mon in _monitors.Where(m => m.IsPhysical).ToList())
+            if (_state.ParkedCurrentDesktop.ContainsKey(mon.Id) || _entries.Values.Any(e => e.HomeMonitorId == mon.Id))
+                ReturnHome(mon);
+
         var present = _monitors.Select(m => m.Id).ToHashSet();
         var known = _entries.Values.Select(e => e.MonitorId).Concat(_state.CurrentDesktop.Keys).ToHashSet();
         var now = DateTime.UtcNow;
@@ -421,9 +444,17 @@ public sealed class DesktopManager
     private void MigrateMissingMonitor(string id)
     {
         var mons = CurrentMonitors();
-        var primary = mons.FirstOrDefault(m => m.IsPrimary) ?? mons.FirstOrDefault();
+        var primary = mons.FirstOrDefault(m => m.IsPrimary && m.IsPhysical) ?? mons.FirstOrDefault(m => m.IsPhysical);
         if (primary == null) return;
         int count = 0;
+        // Remember where everything was so it can all go back if this monitor returns.
+        if (_state.CurrentDesktop.TryGetValue(id, out int parked)) _state.ParkedCurrentDesktop[id] = parked;
+        foreach (var e in _entries.Values.Where(e => e.MonitorId == id && e.HomeMonitorId == null))
+        {
+            e.HomeMonitorId = id;
+            e.HomeDesktop = e.Desktop;
+            e.HomePos = e.HiddenByUs ? e.Pos : _lastGood.GetValueOrDefault(e.Handle);
+        }
         // Each of the missing monitor's hidden desktops becomes a new desktop on the primary monitor.
         Normalize(primary.Id);
         int next = DesktopCount(primary.Id) - 1; // the trailing empty desktop
@@ -451,6 +482,55 @@ public sealed class DesktopManager
         _state.CurrentDesktop.Remove(id);
         _dirty = true;
         Log.Write($"Monitor {id} missing for {MissingMonitorGrace.TotalSeconds}s; moved {count} window(s) to the primary monitor.");
+    }
+
+    /// <summary>A monitor whose windows were moved away has come back: put them all back where they were.</summary>
+    private void ReturnHome(MonitorInfo mon)
+    {
+        var returning = _entries.Values.Where(e => e.HomeMonitorId == mon.Id && Native.IsWindow(e.Handle)).ToList();
+        bool hadParked = _state.ParkedCurrentDesktop.Remove(mon.Id, out int parked);
+        if (returning.Count == 0 && !hadParked) return;
+
+        int maxHome = returning.Select(e => e.HomeDesktop).DefaultIfEmpty(0).Max();
+        _state.DesktopCounts[mon.Id] = Math.Max(DesktopCount(mon.Id), Math.Max(maxHome, hadParked ? parked : 0) + 1);
+        if (hadParked) _state.CurrentDesktop[mon.Id] = parked;
+        int cur = CurrentDesktop(mon.Id);
+        var mons = CurrentMonitors();
+        var now = DateTime.UtcNow;
+
+        foreach (var e in returning)
+        {
+            var h = e.Handle;
+            SavedPos? pos = e.HomePos;
+            if (pos == null && !e.HiddenByUs && Monitors.FromWindow(h, mons) is { } where) pos = Remap(WindowOps.Capture(h, where), mon);
+            else if (pos == null && e.Pos != null) pos = Remap(e.Pos, mon);
+
+            e.MonitorId = mon.Id;
+            e.Desktop = e.HomeDesktop;
+            e.HomeMonitorId = null;
+            e.HomePos = null;
+            e.PendingUntil = now + PendingWindow;
+
+            if (e.Desktop == cur)
+            {
+                e.Pos = pos;
+                ShowEntry(e, mon);
+            }
+            else
+            {
+                if (!e.HiddenByUs)
+                {
+                    if (!Native.IsIconic(h)) Thumbs.CaptureMany(new[] { h }, timeoutMs: 150);
+                    e.HiddenByUs = true;
+                    WindowOps.Hide(h);
+                }
+                e.Pos = pos;
+            }
+            _dirty = true;
+        }
+        NormalizeAll();
+        Save();
+        Log.Write($"Monitor #{mon.Number} is back; returned {returning.Count} window(s) to it (on desktop {cur + 1}).");
     }
 
     // ---------------------------------------------------------------- actions
@@ -588,6 +668,8 @@ public sealed class DesktopManager
                 e.ZOrder = -1;
                 if (targetVisible) ShowEntry(e, target);
             }
+            e.HomeMonitorId = null; // the user put it here deliberately
+            e.HomePos = null;
             e.MonitorId = target.Id;
             e.Desktop = desktop;
             _dirty = true;
@@ -671,7 +753,8 @@ public sealed class DesktopManager
             n++;
         }
         foreach (var k in _state.CurrentDesktop.Keys.ToList()) _state.CurrentDesktop[k] = 0;
-        foreach (var e in _entries.Values) e.Desktop = 0;
+        foreach (var e in _entries.Values) { e.Desktop = 0; e.HomeMonitorId = null; e.HomePos = null; }
+        _state.ParkedCurrentDesktop.Clear();
         NormalizeAll();
         _dirty = true;
         Save();

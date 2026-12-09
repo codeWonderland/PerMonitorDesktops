@@ -13,6 +13,12 @@ public sealed class MonitorInfo
     public required RECT Bounds { get; init; }
     public required RECT WorkArea { get; init; }
     public required bool IsPrimary { get; init; }
+    /// <summary>
+    /// A real, physically attached monitor (it has a device interface path). With no screens
+    /// attached (lid closed, asleep, on battery) Windows can expose a virtual 1024x768 display
+    /// with no such path; that must never be treated as a place to keep windows.
+    /// </summary>
+    public bool IsPhysical => Id.StartsWith(@"\\?\", StringComparison.Ordinal);
     /// <summary>1-based position, left to right.</summary>
     public int Number { get; set; }
 }
